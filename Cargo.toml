@@ -13,7 +13,13 @@ path = "src/lib.rs"
 windows-sys = { version = "0.61", features = [
     "Win32_Storage_FileSystem",
     "Win32_System_WindowsProgramming",
+    "Win32_UI_Shell",
 ] }
+
+# Unter Windows liefern die Win32-APIs die Laufwerksdaten; sysinfo wird nur
+# auf den anderen Plattformen benötigt.
+[target.'cfg(not(windows))'.dependencies]
+sysinfo = { version = "0.37", features = ["disk"] }
 
 [dependencies]
 eframe = { version = "0.37", default-features = false, features = [
@@ -27,7 +33,6 @@ eframe = { version = "0.37", default-features = false, features = [
     "x11",
 ] }
 egui = "0.37"
-sysinfo = { version = "0.37", features = ["disk"] }
 rayon = "1.11"
 rust_xlsxwriter = "0.102"
 rfd = "0.18"

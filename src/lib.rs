@@ -4,6 +4,8 @@
 use std::collections::HashSet;
 use std::fs;
 use std::path::{Path, PathBuf};
+#[cfg(not(target_os = "windows"))]
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use rayon::prelude::*;
@@ -16,6 +18,8 @@ pub struct FolderNode {
     pub path: PathBuf,
     pub name: String,
     pub size: u64,
+    /// Anzahl aller Dateien im Ordner und seinen Unterordnern.
+    pub file_count: usize,
     pub children: Vec<FolderNode>,
     pub is_scanned: bool,
     pub has_access: bool,
@@ -28,6 +32,7 @@ impl FolderNode {
             name: node_name(&path),
             path,
             size: 0,
+            file_count: 0,
             children: Vec::new(),
             is_scanned: false,
             has_access: true,
@@ -77,6 +82,44 @@ pub fn list_top_level_folders(root: &str) -> Vec<FolderNode> {
     folders.sort_by(|a, b| a.path.cmp(&b.path));
 
     folders
+}
+
+/// Einzelne Datei direkt in einem Ordner (nicht rekursiv).
+#[derive(Clone)]
+pub struct FileEntry {
+    pub name: String,
+    pub size: u64,
+}
+
+/// Liest die Dateien direkt in einem Ordner (nicht rekursiv), absteigend nach
+/// Größe sortiert. Verknüpfungen werden wie beim Scan übersprungen.
+pub fn list_direct_files(path: &Path) -> Vec<FileEntry> {
+    let mut files = Vec::new();
+
+    if let Ok(entries) = fs::read_dir(path) {
+        for entry in entries.flatten() {
+            let Ok(file_type) = entry.file_type() else {
+                continue;
+            };
+
+            if !file_type.is_file() {
+                continue;
+            }
+
+            let Ok(metadata) = entry.metadata() else {
+                continue;
+            };
+
+            files.push(FileEntry {
+                name: entry.file_name().to_string_lossy().into_owned(),
+                size: metadata.len(),
+            });
+        }
+    }
+
+    files.sort_by_key(|file| std::cmp::Reverse(file.size));
+
+    files
 }
 
 /// Summe der Dateien, die direkt im Verzeichnis liegen (nicht rekursiv).
@@ -134,6 +177,7 @@ pub fn scan_directory_cancellable(
             path: path.to_path_buf(),
             name: node_name(path),
             size: 0,
+            file_count: 0,
             children,
             is_scanned: false,
             has_access: true,
@@ -150,6 +194,7 @@ pub fn scan_directory_cancellable(
                 path: path.to_path_buf(),
                 name: node_name(path),
                 size: 0,
+                file_count: 0,
                 children,
                 is_scanned: true,
                 has_access: false,
@@ -158,7 +203,7 @@ pub fn scan_directory_cancellable(
         }
     };
 
-    let results: Vec<(u64, Option<FolderNode>)> = entries
+    let results: Vec<(u64, usize, Option<FolderNode>)> = entries
         .into_par_iter()
         .filter_map(|entry| {
             if cancel.load(Ordering::Relaxed) {
@@ -176,11 +221,11 @@ pub fn scan_directory_cancellable(
 
                 let size = entry.metadata().ok()?.len();
 
-                Some((size, None))
+                Some((size, 1, None))
             } else if file_type.is_dir() {
                 let child = scan_directory_cancellable(&entry.path(), cancel, progress);
 
-                Some((child.size, Some(child)))
+                Some((child.size, child.file_count, Some(child)))
             } else {
                 None
             }
@@ -188,9 +233,11 @@ pub fn scan_directory_cancellable(
         .collect();
 
     let mut total_size = 0u64;
+    let mut file_count = 0usize;
 
-    for (size, child) in results {
+    for (size, files, child) in results {
         total_size = total_size.saturating_add(size);
+        file_count += files;
 
         if let Some(child) = child {
             children.push(child);
@@ -203,6 +250,7 @@ pub fn scan_directory_cancellable(
         path: path.to_path_buf(),
         name: node_name(path),
         size: total_size,
+        file_count,
         children,
         is_scanned: !cancel.load(Ordering::Relaxed),
         has_access: true,
@@ -517,6 +565,200 @@ fn write_excel_rows(
     Ok(())
 }
 
+// ================== PAPIERKORB ==================
+
+/// Prüft, ob ein Ordner auf diesem Laufwerk überhaupt in einen Papierkorb
+/// verschoben werden kann.
+///
+/// Windows löscht auf Laufwerken ohne Papierkorb (Netzlaufwerke, FAT/exFAT,
+/// RAM-Disks) endgültig – deshalb wird dort gar nicht erst gelöscht.
+#[cfg(target_os = "windows")]
+pub fn recycle_bin_available(path: &Path) -> bool {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        GetDriveTypeW, GetVolumeInformationW, GetVolumePathNameW,
+    };
+    use windows_sys::Win32::System::WindowsProgramming::{DRIVE_FIXED, DRIVE_REMOVABLE};
+
+    let wide: Vec<u16> = path
+        .as_os_str()
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect();
+
+    // Einbengepunkt des Laufwerks ermitteln (funktioniert auch für
+    // eingebundene Volumes und Netzlaufwerke).
+    let mut volume_root = [0u16; 261];
+    let success = unsafe {
+        GetVolumePathNameW(
+            wide.as_ptr(),
+            volume_root.as_mut_ptr(),
+            volume_root.len() as u32,
+        )
+    };
+
+    if success == 0 {
+        return false;
+    }
+
+    let drive_type = unsafe { GetDriveTypeW(volume_root.as_ptr()) };
+
+    // Netzlaufwerke, RAM-Disks und unbekannte Typen haben keinen Papierkorb.
+    if drive_type != DRIVE_FIXED && drive_type != DRIVE_REMOVABLE {
+        return false;
+    }
+
+    let mut file_system = [0u16; 32];
+    let success = unsafe {
+        GetVolumeInformationW(
+            volume_root.as_ptr(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            file_system.as_mut_ptr(),
+            file_system.len() as u32,
+        )
+    };
+
+    if success == 0 {
+        return false;
+    }
+
+    let length = file_system
+        .iter()
+        .position(|&character| character == 0)
+        .unwrap_or(0);
+    let file_system = String::from_utf16_lossy(&file_system[..length]);
+
+    // Nur NTFS legt einen Papierkorb an; FAT und exFAT löschen endgültig.
+    file_system.eq_ignore_ascii_case("NTFS")
+}
+
+/// Auf Linux und macOS übernimmt `gio trash` bzw. der Finder die Prüfung und
+/// meldet einen Fehler, wenn kein Papierkorb verfügbar ist.
+#[cfg(not(target_os = "windows"))]
+pub fn recycle_bin_available(_path: &Path) -> bool {
+    true
+}
+
+/// Verschiebt einen Ordner in den Papierkorb des Betriebssystems.
+///
+/// Der Ordner landet im Papierkorb und kann von dort wiederhergestellt werden.
+/// Laufwerke ohne Papierkorb werden vorher abgelehnt, damit nichts endgültig
+/// gelöscht wird. Schlägt das Verschieben fehl, wird ein Fehlertext für die
+/// Anzeige zurückgegeben – der Ordner bleibt dann unverändert bestehen.
+#[cfg(target_os = "windows")]
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::UI::Shell::{
+        FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOCONFIRMMKDIR, FOF_NOERRORUI,
+        FOF_SILENT, SHFILEOPSTRUCTW, SHFileOperationW,
+    };
+
+    if !path.exists() {
+        return Err("Der Ordner ist nicht mehr vorhanden.".to_string());
+    }
+
+    if !recycle_bin_available(path) {
+        return Err(
+            "Auf diesem Laufwerk gibt es keinen Papierkorb. DiskSize löscht dort nichts."
+                .to_string(),
+        );
+    }
+
+    // SHFileOperationW akzeptiert keine Pfade mit \\?\-Präfix; `absolute` liefert
+    // einen normalisierten Pfad ohne dieses Präfix.
+    let absolute = std::path::absolute(path)
+        .map_err(|error| format!("Pfad konnte nicht aufgelöst werden: {error}"))?;
+
+    let mut source = absolute.to_string_lossy().into_owned();
+
+    // Ohne abschließenden Trenner, aber Laufwerkswurzeln wie "C:\" beibehalten.
+    while source.len() > 3 && (source.ends_with('\\') || source.ends_with('/')) {
+        source.pop();
+    }
+
+    // Die API erwartet eine mit doppeltem Nullzeichen beendete Liste.
+    let mut from: Vec<u16> = std::ffi::OsStr::new(&source).encode_wide().collect();
+    from.extend([0, 0]);
+
+    let mut operation = SHFILEOPSTRUCTW {
+        wFunc: FO_DELETE,
+        pFrom: from.as_ptr(),
+        fFlags: (FOF_ALLOWUNDO
+            | FOF_NOCONFIRMATION
+            | FOF_NOCONFIRMMKDIR
+            | FOF_SILENT
+            | FOF_NOERRORUI) as u16,
+        ..Default::default()
+    };
+
+    let result = unsafe { SHFileOperationW(&mut operation) };
+
+    if result != 0 {
+        return Err(format!(
+            "Windows-Fehlercode 0x{result:04X} (fehlende Berechtigungen oder Ordner wird verwendet)"
+        ));
+    }
+
+    if operation.fAnyOperationsAborted != 0 {
+        return Err("Der Vorgang wurde abgebrochen.".to_string());
+    }
+
+    if path.exists() {
+        return Err("Der Ordner konnte nicht in den Papierkorb verschoben werden.".to_string());
+    }
+
+    Ok(())
+}
+
+/// Verschiebt einen Ordner über GLib (`gio trash`) in den Papierkorb.
+#[cfg(all(unix, not(target_os = "macos")))]
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("Der Ordner ist nicht mehr vorhanden.".to_string());
+    }
+
+    match Command::new("gio").arg("trash").arg(path).status() {
+        Ok(status) if status.success() => Ok(()),
+        Ok(status) => Err(format!("gio trash ist mit Status {status} fehlgeschlagen.")),
+        Err(error) => Err(format!(
+            "Zum Verschieben in den Papierkorb wird GLib (gio) benötigt: {error}"
+        )),
+    }
+}
+
+/// Verschiebt einen Ordner über den Finder in den Papierkorb.
+#[cfg(target_os = "macos")]
+pub fn move_to_trash(path: &Path) -> Result<(), String> {
+    if !path.exists() {
+        return Err("Der Ordner ist nicht mehr vorhanden.".to_string());
+    }
+
+    let escaped = path
+        .to_string_lossy()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+
+    let script = format!("tell application \"Finder\" to delete POSIX file \"{escaped}\"");
+
+    match Command::new("osascript").arg("-e").arg(script).output() {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => {
+            let message = String::from_utf8_lossy(&output.stderr).trim().to_string();
+
+            Err(if message.is_empty() {
+                "Der Finder hat den Vorgang abgelehnt.".to_string()
+            } else {
+                message
+            })
+        }
+        Err(error) => Err(format!("osascript konnte nicht gestartet werden: {error}")),
+    }
+}
+
 // ================== TESTS ==================
 
 #[cfg(test)]
@@ -557,10 +799,13 @@ mod tests {
         assert!(result.is_scanned);
         assert!(result.has_access);
         assert_eq!(result.size, 60);
+        assert_eq!(result.file_count, 3);
         assert_eq!(result.children.len(), 1);
         assert_eq!(result.children[0].size, 50);
+        assert_eq!(result.children[0].file_count, 2);
         assert_eq!(result.children[0].children.len(), 1);
         assert_eq!(result.children[0].children[0].size, 30);
+        assert_eq!(result.children[0].children[0].file_count, 1);
 
         fs::remove_dir_all(&root).unwrap();
     }
@@ -587,6 +832,46 @@ mod tests {
 
         assert_eq!(folders.len(), 1);
         assert_eq!(folders[0].name, "folder");
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    #[cfg(target_os = "windows")]
+    fn network_path_has_no_recycle_bin() {
+        // Netzlaufwerke haben keinen Papierkorb -> dort darf nichts gelöscht werden.
+        assert!(!recycle_bin_available(Path::new(r"\\server\share\folder")));
+    }
+
+    #[test]
+    #[ignore = "verschiebt einen echten Ordner in den Papierkorb des Systems"]
+    fn moves_folder_to_trash() {
+        let root = unique_dir("disksize-rust-trash-test");
+
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("sub").join("x.txt"), b"x").unwrap();
+
+        move_to_trash(&root).expect("Ordner sollte in den Papierkorb verschoben werden");
+
+        assert!(!root.exists(), "Ordner liegt noch am alten Platz");
+    }
+
+    #[test]
+    fn lists_direct_files_sorted_by_size() {
+        let root = unique_dir("disksize-rust-files-test");
+
+        fs::create_dir_all(root.join("sub")).unwrap();
+        fs::write(root.join("small.txt"), vec![0u8; 5]).unwrap();
+        fs::write(root.join("big.bin"), vec![0u8; 50]).unwrap();
+        fs::write(root.join("sub").join("nested.txt"), vec![0u8; 100]).unwrap();
+
+        let files = list_direct_files(&root);
+
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].name, "big.bin");
+        assert_eq!(files[0].size, 50);
+        assert_eq!(files[1].name, "small.txt");
+        assert_eq!(files[1].size, 5);
 
         fs::remove_dir_all(&root).unwrap();
     }

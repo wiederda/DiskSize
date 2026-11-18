@@ -10,9 +10,10 @@ use std::thread;
 use std::time::Duration;
 
 use disksize::{
-    ExportSheet, FolderNode, ScanProgress, count_folders, default_export_filename,
-    direct_files_size, format_count, format_size, list_top_level_folders,
-    scan_directory_cancellable, with_xlsx_extension, write_excel_export,
+    ExportSheet, FileEntry, FolderNode, ScanProgress, count_folders, default_export_filename,
+    direct_files_size, format_count, format_size, list_direct_files, list_top_level_folders,
+    move_to_trash, recycle_bin_available, scan_directory_cancellable, with_xlsx_extension,
+    write_excel_export,
 };
 use eframe::egui;
 use egui::{Align, Align2, Color32, FontId, Layout, Rect, RichText, Sense, Stroke, UiBuilder};
@@ -434,11 +435,9 @@ fn drive_selection_ui(
 
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                     ui.label(
-                        RichText::new(format!(
-                           env!("CARGO_PKG_VERSION")
-                        ))
-                        .size(12.0)
-                        .color(theme::muted()),
+                        RichText::new(env!("CARGO_PKG_VERSION"))
+                            .size(12.0)
+                            .color(theme::muted()),
                     );
                 });
             });
@@ -763,6 +762,37 @@ fn paint_drive_icon(ui: &egui::Ui, rect: Rect, removable: bool) {
     );
 }
 
+/// Zeichnet ein einfaches Dokument-Symbol für Dateien.
+fn paint_file_icon(ui: &egui::Ui, rect: Rect) {
+    let painter = ui.painter();
+
+    let page = Rect::from_min_max(
+        egui::pos2(rect.left() + rect.width() * 0.2, rect.top()),
+        egui::pos2(rect.right() - rect.width() * 0.2, rect.bottom()),
+    );
+
+    painter.rect_filled(page, egui::CornerRadius::same(2), theme::track());
+    painter.rect_stroke(
+        page,
+        egui::CornerRadius::same(2),
+        Stroke::new(1.0, theme::muted()),
+        egui::StrokeKind::Inside,
+    );
+
+    // Zwei angedeutete Textzeilen.
+    for index in 1..=2 {
+        let y = page.top() + page.height() * (0.25 + 0.28 * index as f32);
+
+        painter.line_segment(
+            [
+                egui::pos2(page.left() + 2.0, y),
+                egui::pos2(page.right() - 2.0, y),
+            ],
+            Stroke::new(1.0, theme::muted()),
+        );
+    }
+}
+
 fn paint_folder_icon(ui: &egui::Ui, rect: Rect, color: Color32) {
     let painter = ui.painter();
 
@@ -783,6 +813,96 @@ fn paint_folder_icon(ui: &egui::Ui, rect: Rect, color: Color32) {
         Stroke::new(1.0, theme::folder_edge()),
         egui::StrokeKind::Inside,
     );
+}
+
+/// Zeichnet ein Papierkorb-Symbol für die Aktionsspalte der Detailtabelle.
+fn paint_trash_icon(ui: &egui::Ui, rect: Rect, color: Color32) {
+    let painter = ui.painter();
+    let stroke = Stroke::new(1.2, color);
+
+    let lid_y = rect.top() + rect.height() * 0.24;
+
+    painter.line_segment(
+        [
+            egui::pos2(rect.left() + rect.width() * 0.18, lid_y),
+            egui::pos2(rect.right() - rect.width() * 0.18, lid_y),
+        ],
+        stroke,
+    );
+
+    // Griff am Deckel
+    let handle = Rect::from_min_max(
+        egui::pos2(
+            rect.left() + rect.width() * 0.38,
+            rect.top() + rect.height() * 0.1,
+        ),
+        egui::pos2(rect.right() - rect.width() * 0.38, lid_y),
+    );
+    painter.rect_stroke(
+        handle,
+        egui::CornerRadius::same(1),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    // Behälter
+    let body = Rect::from_min_max(
+        egui::pos2(rect.left() + rect.width() * 0.26, lid_y + 2.0),
+        egui::pos2(
+            rect.right() - rect.width() * 0.26,
+            rect.bottom() - rect.height() * 0.08,
+        ),
+    );
+    painter.rect_stroke(
+        body,
+        egui::CornerRadius::same(2),
+        stroke,
+        egui::StrokeKind::Inside,
+    );
+
+    // Zwei angedeutete Streben
+    for fraction in [0.38, 0.62] {
+        let x = body.left() + body.width() * fraction;
+        painter.line_segment(
+            [
+                egui::pos2(x, body.top() + 2.0),
+                egui::pos2(x, body.bottom() - 2.0),
+            ],
+            stroke,
+        );
+    }
+}
+
+/// Schaltfläche mit Papierkorb-Symbol für eine Tabellenzeile.
+fn trash_icon_button(ui: &mut egui::Ui, enabled: bool) -> egui::Response {
+    let sense = if enabled {
+        Sense::click()
+    } else {
+        Sense::hover()
+    };
+
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(20.0, 20.0), sense);
+
+    if enabled && response.hovered() {
+        ui.painter()
+            .rect_filled(rect, egui::CornerRadius::same(3), theme::hover());
+    }
+
+    let color = if !enabled {
+        theme::border()
+    } else if response.hovered() {
+        theme::red()
+    } else {
+        theme::muted()
+    };
+
+    paint_trash_icon(ui, rect.shrink(3.0), color);
+
+    response.on_hover_text(if enabled {
+        "Nach einer Rückfrage in den Papierkorb verschieben"
+    } else {
+        "Löschen ist derzeit nicht möglich"
+    })
 }
 
 // ================== SCAN PAGE ==================
@@ -831,6 +951,47 @@ struct ScanPage {
 
     selected_path: Option<PathBuf>,
     root_expanded: bool,
+
+    /// Ordner oder Datei, für die gerade die Löschbestätigung angezeigt wird.
+    pending_delete: Option<DeleteTarget>,
+
+    /// Laufender Papierkorb-Vorgang. Wird im Hintergrund ausgeführt, damit das
+    /// Fenster bei großen Ordnern nicht einfriert.
+    trash_receiver: Option<Receiver<TrashResult>>,
+
+    /// Dateien des ausgewählten Ordners. Werden erst beim Auswählen gelesen,
+    /// damit der Scan nicht für jede Datei Namen im Speicher halten muss.
+    files_cache: Option<(PathBuf, Vec<FileEntry>)>,
+}
+
+/// Element, das in den Papierkorb verschoben werden soll.
+#[derive(Clone)]
+enum DeleteTarget {
+    Folder { path: PathBuf, size: u64 },
+    File { path: PathBuf, size: u64 },
+}
+
+impl DeleteTarget {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Folder { path, .. } | Self::File { path, .. } => path,
+        }
+    }
+
+    fn size(&self) -> u64 {
+        match self {
+            Self::Folder { size, .. } | Self::File { size, .. } => *size,
+        }
+    }
+
+    fn is_folder(&self) -> bool {
+        matches!(self, Self::Folder { .. })
+    }
+}
+
+enum TrashResult {
+    Trashed { target: DeleteTarget },
+    Failed { target: DeleteTarget, error: String },
 }
 
 impl ScanPage {
@@ -864,6 +1025,9 @@ impl ScanPage {
             cancel: Some(cancel),
             back_requested: false,
             notice: None,
+            pending_delete: None,
+            trash_receiver: None,
+            files_cache: None,
         }
     }
 
@@ -890,6 +1054,7 @@ impl ScanPage {
         self.notice = None;
         self.root_expanded = true;
         self.selected_path = Some(PathBuf::from(&self.root_path));
+        self.files_cache = None;
 
         for node in &mut self.top_folders {
             node.size = 0;
@@ -963,6 +1128,30 @@ impl ScanPage {
         if disconnected && !self.is_complete {
             self.finish_scan();
         }
+
+        self.poll_trash();
+    }
+
+    fn poll_trash(&mut self) {
+        let received = match &self.trash_receiver {
+            Some(receiver) => receiver.try_recv(),
+            None => return,
+        };
+
+        match received {
+            Ok(result) => {
+                self.trash_receiver = None;
+                self.finish_trash(result);
+            }
+            Err(TryRecvError::Empty) => {}
+            Err(TryRecvError::Disconnected) => {
+                self.trash_receiver = None;
+                self.notice = Some((
+                    false,
+                    "Der Papierkorb-Vorgang wurde unerwartet beendet.".to_string(),
+                ));
+            }
+        }
     }
 
     fn finish_scan(&mut self) {
@@ -1020,6 +1209,7 @@ impl ScanPage {
         let toggle_theme = self.toolbar(ui, dark_mode);
         self.summary_bar(ui);
         self.notice_banner(ui);
+        self.trash_banner(ui);
         self.status_bar(ui);
 
         egui::Panel::left("scan_tree_panel")
@@ -1043,6 +1233,12 @@ impl ScanPage {
             .show(ui, |ui| {
                 self.details_panel(ui);
             });
+
+        self.delete_dialog(ui.ctx());
+
+        if self.trash_receiver.is_some() {
+            ui.ctx().request_repaint_after(Duration::from_millis(100));
+        }
 
         toggle_theme
     }
@@ -1225,6 +1421,30 @@ impl ScanPage {
         }
     }
 
+    /// Zeigt an, dass gerade ein Ordner in den Papierkorb verschoben wird.
+    fn trash_banner(&mut self, ui: &mut egui::Ui) {
+        if self.trash_receiver.is_none() {
+            return;
+        }
+
+        egui::Frame::new()
+            .fill(theme::accent_soft())
+            .stroke(Stroke::new(1.0, theme::accent()))
+            .inner_margin(egui::Margin::symmetric(12, 5))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(
+                        RichText::new("Wird in den Papierkorb verschoben …")
+                            .size(13.0)
+                            .color(theme::text()),
+                    );
+                });
+            });
+    }
+
     fn status_bar(&mut self, ui: &mut egui::Ui) {
         egui::Panel::bottom("scan_status")
             .frame(
@@ -1238,7 +1458,9 @@ impl ScanPage {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        RichText::new(if self.is_complete {
+                        RichText::new(if self.trash_receiver.is_some() {
+                            "Wird in den Papierkorb verschoben …"
+                        } else if self.is_complete {
                             "Bereit"
                         } else {
                             "Scan läuft …"
@@ -1370,9 +1592,26 @@ impl ScanPage {
         self.selected_path = Some(path);
     }
 
+    /// Liest die Dateien des ausgewählten Ordners, sofern sie noch nicht im
+    /// Zwischenspeicher liegen.
+    fn ensure_files_cache(&mut self, path: &Path) {
+        let cached = self
+            .files_cache
+            .as_ref()
+            .is_some_and(|(cached_path, _)| cached_path == path);
+
+        if cached {
+            return;
+        }
+
+        self.files_cache = Some((path.to_path_buf(), list_direct_files(path)));
+    }
+
     fn details_panel(&mut self, ui: &mut egui::Ui) {
         let root_path = PathBuf::from(&self.root_path);
         let selected_path = self.selected_path.clone().unwrap_or(root_path.clone());
+
+        self.ensure_files_cache(&selected_path);
 
         let is_root = selected_path == root_path;
 
@@ -1410,8 +1649,25 @@ impl ScanPage {
 
         let mut open_path: Option<PathBuf> = None;
         let mut open_explorer = false;
+        let mut delete_request: Option<DeleteTarget> = None;
+        let mut refresh_files = false;
+        let files: &[FileEntry] = self
+            .files_cache
+            .as_ref()
+            .map(|(_, cached)| cached.as_slice())
+            .unwrap_or(&[]);
         let explorer_target = selected_path.clone();
         let explorer_available = explorer_target.exists();
+        let recycle_available = recycle_bin_available(&selected_path);
+        let delete_available = !is_root
+            && explorer_available
+            && recycle_available
+            && self.is_complete
+            && self.trash_receiver.is_none();
+        // Einzelne Zeilen können unabhängig vom ausgewählten Ordner gelöscht
+        // werden; der Papierkorb muss dafür auf dem Laufwerk verfügbar sein.
+        let row_delete_available =
+            recycle_available && self.is_complete && self.trash_receiver.is_none();
 
         egui::Frame::new()
             .fill(theme::toolbar())
@@ -1499,16 +1755,28 @@ impl ScanPage {
                         RichText::new(if is_root {
                             "Inhalt des Stammverzeichnisses"
                         } else {
-                            "Unterordner"
+                            "Inhalt"
                         })
                         .size(13.0)
                         .strong(),
                     );
                     ui.label(
-                        RichText::new(format!("({})", children.len()))
-                            .size(12.0)
-                            .color(theme::muted()),
+                        RichText::new(format!(
+                            "({}, {})",
+                            count_label(children.len(), "Ordner", "Ordner"),
+                            count_label(files.len(), "Datei", "Dateien")
+                        ))
+                        .size(12.0)
+                        .color(theme::muted()),
                     );
+
+                    let refresh_button = ui
+                        .add_enabled(has_access, egui::Button::new("Neu einlesen"))
+                        .on_hover_text("Dateiliste dieses Ordners neu einlesen");
+
+                    if refresh_button.clicked() {
+                        refresh_files = true;
+                    }
 
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         let button = ui
@@ -1525,17 +1793,45 @@ impl ScanPage {
                         if button.clicked() {
                             open_explorer = true;
                         }
+
+                        let trash_button = ui
+                            .add_enabled(
+                                delete_available,
+                                egui::Button::new(
+                                    RichText::new("In den Papierkorb").color(theme::red()),
+                                ),
+                            )
+                            .on_hover_text(if is_root {
+                                "Das Stammverzeichnis kann nicht gelöscht werden."
+                            } else if !self.is_complete {
+                                "Erst nach Abschluss des Scans verfügbar"
+                            } else if !explorer_available {
+                                "Ordner ist nicht mehr vorhanden"
+                            } else if self.trash_receiver.is_some() {
+                                "Es wird bereits ein Element in den Papierkorb verschoben"
+                            } else if !recycle_available {
+                                "Auf diesem Laufwerk gibt es keinen Papierkorb – es wird nichts gelöscht"
+                            } else {
+                                "Ordner nach einer Rückfrage in den Papierkorb verschieben"
+                            });
+
+                        if trash_button.clicked() {
+                            delete_request = Some(DeleteTarget::Folder {
+                                path: selected_path.clone(),
+                                size: total,
+                            });
+                        }
                     });
                 });
 
                 ui.add_space(4.0);
 
-                if children.is_empty() {
+                if children.is_empty() && files.is_empty() {
                     ui.add_space(20.0);
                     ui.vertical_centered(|ui| {
                         ui.label(
                             RichText::new(if has_access {
-                                "Dieser Ordner enthält keine Unterordner."
+                                "Dieser Ordner ist leer."
                             } else {
                                 "Kein Zugriff auf diesen Ordner."
                             })
@@ -1548,16 +1844,49 @@ impl ScanPage {
 
                 detail_table_header(ui);
 
+                // Ordner und Dateien gemeinsam nach Größe sortiert – die
+                // größten Speicherfresser stehen oben.
+                let mut entries: Vec<DetailEntry<'_>> = children
+                    .iter()
+                    .map(DetailEntry::Folder)
+                    .chain(files.iter().map(DetailEntry::File))
+                    .collect();
+
+                entries.sort_by_key(|entry| std::cmp::Reverse(entry.size()));
+
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing.y = 0.0;
 
-                        for (index, node) in children.iter().enumerate() {
-                            let response = detail_row(ui, node, total, index % 2 == 1);
+                        for (index, entry) in entries.iter().enumerate() {
+                            let alternate = index % 2 == 1;
 
-                            if response.clicked() || response.double_clicked() {
-                                open_path = Some(node.path.clone());
+                            match entry {
+                                DetailEntry::Folder(node) => {
+                                    let (response, delete_button) =
+                                        detail_row(ui, node, total, alternate, row_delete_available);
+
+                                    if delete_button.clicked() {
+                                        delete_request = Some(DeleteTarget::Folder {
+                                            path: node.path.clone(),
+                                            size: node.size,
+                                        });
+                                    } else if response.clicked() || response.double_clicked() {
+                                        open_path = Some(node.path.clone());
+                                    }
+                                }
+                                DetailEntry::File(file) => {
+                                    let (_, delete_button) =
+                                        file_row(ui, file, total, alternate, row_delete_available);
+
+                                    if delete_button.clicked() {
+                                        delete_request = Some(DeleteTarget::File {
+                                            path: selected_path.join(&file.name),
+                                            size: file.size,
+                                        });
+                                    }
+                                }
                             }
                         }
                     });
@@ -1570,9 +1899,297 @@ impl ScanPage {
             ));
         }
 
+        if let Some(target) = delete_request {
+            self.pending_delete = Some(target);
+        }
+
+        if refresh_files {
+            self.files_cache = None;
+        }
+
         if let Some(path) = open_path {
             self.select_folder(path);
         }
+    }
+
+    /// Fragt nach, bevor ein Ordner oder eine Datei in den Papierkorb verschoben wird.
+    fn delete_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.pending_delete.clone() else {
+            return;
+        };
+
+        let path = target.path();
+        let is_folder = target.is_folder();
+        let size = target.size();
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+
+        let mut confirm = false;
+        let mut cancel = false;
+
+        let modal = egui::Modal::new(egui::Id::unique("confirm_trash_dialog")).show(ctx, |ui| {
+            ui.set_width(440.0);
+
+            ui.add(egui::Label::new(
+                RichText::new(if is_folder {
+                    "Ordner in den Papierkorb verschieben?"
+                } else {
+                    "Datei in den Papierkorb verschieben?"
+                })
+                .size(17.0)
+                .strong(),
+            ));
+
+            ui.add_space(6.0);
+
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&name)
+                        .size(14.0)
+                        .strong()
+                        .color(theme::text()),
+                )
+                .wrap(),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(path.display().to_string())
+                        .size(12.0)
+                        .color(theme::muted()),
+                )
+                .wrap(),
+            );
+
+            if size > 0 {
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(if is_folder {
+                            format!("Enthält {} an Dateien und Unterordnern.", format_size(size))
+                        } else {
+                            format!("Größe: {}", format_size(size))
+                        })
+                        .size(12.5)
+                        .color(theme::muted()),
+                    )
+                    .wrap(),
+                );
+            }
+
+            ui.add_space(8.0);
+
+            ui.add(
+                egui::Label::new(
+                    RichText::new(if is_folder {
+                        "Der Ordner wird in den Papierkorb verschoben und kann von dort \
+                         wiederhergestellt werden, solange der Papierkorb nicht geleert wird. \
+                         Der Speicherplatz wird erst beim Leeren des Papierkorbs frei."
+                    } else {
+                        "Die Datei wird in den Papierkorb verschoben und kann von dort \
+                         wiederhergestellt werden, solange der Papierkorb nicht geleert wird. \
+                         Der Speicherplatz wird erst beim Leeren des Papierkorbs frei."
+                    })
+                    .size(12.5)
+                    .color(theme::muted()),
+                )
+                .wrap(),
+            );
+
+            ui.add_space(12.0);
+
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if ui
+                    .add(egui::Button::new(
+                        RichText::new("In den Papierkorb").color(theme::red()),
+                    ))
+                    .clicked()
+                {
+                    confirm = true;
+                }
+
+                if ui.button("Abbrechen").clicked() {
+                    cancel = true;
+                }
+            });
+        });
+
+        if modal.should_close() {
+            cancel = true;
+        }
+
+        if confirm {
+            self.pending_delete = None;
+            self.start_trash(target);
+        } else if cancel {
+            self.pending_delete = None;
+        }
+    }
+
+    /// Startet das Verschieben in den Papierkorb im Hintergrund.
+    fn start_trash(&mut self, target: DeleteTarget) {
+        let path = target.path().to_path_buf();
+
+        if path == Path::new(&self.root_path) || path.parent().is_none() {
+            self.notice = Some((
+                false,
+                "Das Stammverzeichnis kann nicht gelöscht werden.".to_string(),
+            ));
+            return;
+        }
+
+        if !recycle_bin_available(&path) {
+            self.notice = Some((
+                false,
+                "Auf diesem Laufwerk gibt es keinen Papierkorb. DiskSize löscht dort nichts."
+                    .to_string(),
+            ));
+            return;
+        }
+
+        let worker_path = path.clone();
+        let worker_target = target;
+        let (sender, receiver) = mpsc::channel();
+
+        thread::spawn(move || {
+            let result = match move_to_trash(&worker_path) {
+                Ok(()) => TrashResult::Trashed {
+                    target: worker_target,
+                },
+                Err(error) => TrashResult::Failed {
+                    target: worker_target,
+                    error,
+                },
+            };
+
+            let _ = sender.send(result);
+        });
+
+        self.trash_receiver = Some(receiver);
+    }
+
+    /// Wertet das Ergebnis des Papierkorb-Vorgangs aus und aktualisiert die Anzeige.
+    fn finish_trash(&mut self, result: TrashResult) {
+        let (target, error) = match result {
+            TrashResult::Trashed { target } => {
+                self.forget_deleted(target);
+                return;
+            }
+            TrashResult::Failed { target, error } => (target, error),
+        };
+
+        let name = target
+            .path()
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| target.path().display().to_string());
+
+        let kind = if target.is_folder() {
+            "Ordner"
+        } else {
+            "Datei"
+        };
+
+        self.notice = Some((
+            false,
+            format!("{kind} „{name}“ konnte nicht in den Papierkorb verschoben werden: {error}"),
+        ));
+    }
+
+    /// Entfernt ein erfolgreich gelöschtes Element aus der Anzeige.
+    fn forget_deleted(&mut self, target: DeleteTarget) {
+        match target {
+            DeleteTarget::Folder { path, .. } => self.forget_deleted_folder(&path),
+            DeleteTarget::File { path, size } => self.forget_deleted_file(&path, size),
+        }
+    }
+
+    /// Entfernt einen erfolgreich gelöschten Ordner aus der Anzeige.
+    fn forget_deleted_folder(&mut self, path: &Path) {
+        let root = PathBuf::from(&self.root_path);
+
+        let removed = remove_node(&mut self.top_folders, path);
+        self.denied_folders.retain(|folder| folder.path != path);
+
+        let removed_folders = removed
+            .as_ref()
+            .map(|node| 1 + count_folders(&node.children))
+            .unwrap_or(0);
+        let removed_files = removed.as_ref().map(|node| node.file_count).unwrap_or(0);
+        let removed_size = removed.as_ref().map(|node| node.size).unwrap_or(0);
+
+        self.total_root_size = self.total_root_size.saturating_sub(removed_size);
+        self.scanned_directories = self.scanned_directories.saturating_sub(removed_folders);
+        self.scanned_files = self.scanned_files.saturating_sub(removed_files);
+
+        let (drive_total, drive_free) = drive_space(&self.root_path);
+        self.drive_total = drive_total;
+        self.drive_free = drive_free;
+
+        // Auswahl auf den übergeordneten Ordner setzen; fehlt er im Baum,
+        // landet die Auswahl beim Stammverzeichnis.
+        let parent = path
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_else(|| root.clone());
+
+        let target = if find_node(&self.top_folders, &parent).is_some() {
+            parent
+        } else {
+            root
+        };
+
+        self.files_cache = None;
+        self.select_folder(target);
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+
+        let message = if removed.is_some() {
+            format!(
+                "„{name}“ wurde in den Papierkorb verschoben ({}).",
+                format_size(removed_size)
+            )
+        } else {
+            format!("„{name}“ wurde in den Papierkorb verschoben.")
+        };
+
+        self.notice = Some((true, message));
+    }
+
+    /// Entfernt eine erfolgreich gelöschte Datei aus Anzeige und Summen.
+    fn forget_deleted_file(&mut self, path: &Path, size: u64) {
+        // Dateiliste des ausgewählten Ordners neu einlesen, damit die Zeile
+        // verschwindet.
+        self.files_cache = None;
+
+        subtract_file_from_tree(&mut self.top_folders, path, size);
+
+        self.total_root_size = self.total_root_size.saturating_sub(size);
+        self.scanned_files = self.scanned_files.saturating_sub(1);
+
+        let (drive_total, drive_free) = drive_space(&self.root_path);
+        self.drive_total = drive_total;
+        self.drive_free = drive_free;
+
+        let name = path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_else(|| path.display().to_string());
+
+        let message = if size > 0 {
+            format!(
+                "„{name}“ wurde in den Papierkorb verschoben ({}).",
+                format_size(size)
+            )
+        } else {
+            format!("„{name}“ wurde in den Papierkorb verschoben.")
+        };
+
+        self.notice = Some((true, message));
     }
 }
 
@@ -1716,6 +2333,42 @@ fn find_node<'a>(folders: &'a [FolderNode], path: &Path) -> Option<&'a FolderNod
     None
 }
 
+/// Entfernt einen Ordner samt Unterordnern aus dem Baum und liefert ihn zurück.
+/// Die Größen und Dateizahlen aller übergeordneten Knoten werden korrigiert.
+fn remove_node(folders: &mut Vec<FolderNode>, path: &Path) -> Option<FolderNode> {
+    if let Some(index) = folders.iter().position(|folder| folder.path == path) {
+        return Some(folders.remove(index));
+    }
+
+    for folder in folders.iter_mut() {
+        if let Some(node) = remove_node(&mut folder.children, path) {
+            folder.size = folder.size.saturating_sub(node.size);
+            folder.file_count = folder.file_count.saturating_sub(node.file_count);
+
+            return Some(node);
+        }
+    }
+
+    None
+}
+
+/// Zieht eine gelöschte Datei von Größe und Dateizahl der übergeordneten
+/// Knoten ab. Der Stammordner selbst ist nicht Teil des Baums; seine Summe
+/// wird separat korrigiert.
+fn subtract_file_from_tree(folders: &mut [FolderNode], path: &Path, size: u64) {
+    let Some(folder) = folders
+        .iter_mut()
+        .find(|folder| path.starts_with(&folder.path))
+    else {
+        return;
+    };
+
+    folder.size = folder.size.saturating_sub(size);
+    folder.file_count = folder.file_count.saturating_sub(1);
+
+    subtract_file_from_tree(&mut folder.children, path, size);
+}
+
 fn toggle_folder_in(folders: &mut [FolderNode], path: &Path) -> bool {
     for folder in folders {
         if folder.path == path {
@@ -1746,15 +2399,41 @@ struct DetailColumns {
     percent: f32,
     elements: f32,
     bar: f32,
+    action: f32,
 }
 
+/// Breiten der Spalten in der Detailtabelle.
+///
+/// Die Summe passt immer in die verfügbare Breite: Reicht der Platz nicht,
+/// werden die festen Spalten verkleinert, damit die Aktionsspalte mit dem
+/// Papierkorb-Symbol auch bei einem schmalen Fenster sichtbar bleibt.
 fn detail_columns(width: f32) -> DetailColumns {
-    let size = 100.0;
-    let percent = 72.0;
-    let elements = 80.0;
-    let bar = 140.0;
-    let gaps = 32.0;
-    let name = (width - size - percent - elements - bar - gaps).max(120.0);
+    // Die Tabelle wird je Seite um 4 px eingerückt.
+    let width = (width - 8.0).max(0.0);
+
+    let action = 30.0;
+    // Fünf Lücken zwischen den sechs Spalten.
+    let gaps = 40.0;
+    let min_name = 90.0;
+
+    let mut size = 100.0_f32;
+    let mut percent = 72.0_f32;
+    let mut elements = 80.0_f32;
+    let mut bar = 140.0_f32;
+
+    let budget = (width - action - gaps - min_name).max(0.0);
+    let wanted = size + percent + elements + bar;
+
+    if wanted > budget {
+        let factor = (budget / wanted).clamp(0.0, 1.0);
+
+        size = (size * factor).max(60.0);
+        percent = (percent * factor).max(44.0);
+        elements = (elements * factor).max(44.0);
+        bar = (bar * factor).max(30.0);
+    }
+
+    let name = (width - size - percent - elements - bar - action - gaps).max(0.0);
 
     DetailColumns {
         name,
@@ -1762,6 +2441,7 @@ fn detail_columns(width: f32) -> DetailColumns {
         percent,
         elements,
         bar,
+        action,
     }
 }
 
@@ -1788,6 +2468,33 @@ fn detail_table_header(ui: &mut egui::Ui) {
     header_cell(&mut child, cols.percent, "Anteil", true);
     header_cell(&mut child, cols.elements, "Elemente", true);
     header_cell(&mut child, cols.bar, "Größenverteilung", false);
+    header_cell(&mut child, cols.action, "", false);
+}
+
+/// Ein Eintrag der Detailtabelle – Ordner oder Datei.
+enum DetailEntry<'a> {
+    Folder(&'a FolderNode),
+    File(&'a FileEntry),
+}
+
+impl DetailEntry<'_> {
+    fn size(&self) -> u64 {
+        match self {
+            Self::Folder(node) => node.size,
+            Self::File(file) => file.size,
+        }
+    }
+}
+
+/// Inhalte einer Tabellenzeile der Detailansicht.
+struct DetailRow<'a> {
+    name: &'a str,
+    size: u64,
+    parent_size: u64,
+    has_access: bool,
+    /// Anzahl der Unterordner; `None` bei Dateien.
+    elements: Option<usize>,
+    is_file: bool,
 }
 
 fn detail_row(
@@ -1795,12 +2502,65 @@ fn detail_row(
     node: &FolderNode,
     parent_size: u64,
     alternate: bool,
-) -> egui::Response {
+    delete_available: bool,
+) -> (egui::Response, egui::Response) {
+    let row = DetailRow {
+        name: &node.name,
+        size: node.size,
+        parent_size,
+        has_access: node.has_access,
+        elements: Some(node.children.len()),
+        is_file: false,
+    };
+
+    detail_row_common(ui, row, alternate, delete_available)
+}
+
+fn file_row(
+    ui: &mut egui::Ui,
+    file: &FileEntry,
+    parent_size: u64,
+    alternate: bool,
+    delete_available: bool,
+) -> (egui::Response, egui::Response) {
+    let row = DetailRow {
+        name: &file.name,
+        size: file.size,
+        parent_size,
+        has_access: true,
+        elements: None,
+        is_file: true,
+    };
+
+    detail_row_common(ui, row, alternate, delete_available)
+}
+
+/// Zeichnet eine Tabellenzeile für einen Ordner oder eine Datei und liefert
+/// die Antwort der Zeile sowie der Papierkorb-Schaltfläche.
+fn detail_row_common(
+    ui: &mut egui::Ui,
+    row: DetailRow<'_>,
+    alternate: bool,
+    delete_available: bool,
+) -> (egui::Response, egui::Response) {
+    let DetailRow {
+        name,
+        size,
+        parent_size,
+        has_access,
+        elements,
+        is_file,
+    } = row;
+
     let cols = detail_columns(ui.available_width());
     let height = 28.0;
+    let sense = if is_file {
+        Sense::hover()
+    } else {
+        Sense::click()
+    };
 
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(ui.available_width(), height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
 
     let background = if response.hovered() {
         theme::hover()
@@ -1832,46 +2592,49 @@ fn detail_row(
     );
 
     let (icon_rect, _) = name_ui.allocate_exact_size(egui::vec2(17.0, 15.0), Sense::hover());
-    paint_folder_icon(
-        &name_ui,
-        icon_rect,
-        if node.has_access {
-            theme::folder()
-        } else {
-            theme::red()
-        },
-    );
+
+    if is_file {
+        paint_file_icon(&name_ui, icon_rect);
+    } else {
+        paint_folder_icon(
+            &name_ui,
+            icon_rect,
+            if has_access {
+                theme::folder()
+            } else {
+                theme::red()
+            },
+        );
+    }
+
     name_ui.add_space(4.0);
 
-    let mut text = RichText::new(&node.name)
-        .size(14.0)
-        .color(if node.has_access {
-            theme::text()
-        } else {
-            theme::red()
-        });
+    let mut text = RichText::new(name).size(14.0).color(if has_access {
+        theme::text()
+    } else {
+        theme::red()
+    });
 
-    if !node.has_access {
+    if !has_access {
         text = text.italics();
     }
 
     name_ui.add(egui::Label::new(text).truncate().selectable(false));
 
     let share = if parent_size > 0 {
-        node.size as f64 / parent_size as f64
+        size as f64 / parent_size as f64
     } else {
         0.0
     };
 
-    number_cell(&mut child, cols.size, format_size(node.size));
+    number_cell(&mut child, cols.size, format_size(size));
     number_cell(&mut child, cols.percent, format!("{:.1} %", share * 100.0));
     number_cell(
         &mut child,
         cols.elements,
-        if node.has_access {
-            format_count(node.children.len())
-        } else {
-            "—".to_string()
+        match elements {
+            Some(count) => format_count(count),
+            None => "—".to_string(),
         },
     );
 
@@ -1898,15 +2661,27 @@ fn detail_row(
         bar_ui.painter().rect_filled(
             filled,
             egui::CornerRadius::same(3),
-            if node.has_access {
-                theme::accent()
-            } else {
+            if !has_access {
                 theme::red()
+            } else if is_file {
+                theme::muted()
+            } else {
+                theme::accent()
             },
         );
     }
 
-    response
+    // Aktion: Papierkorb
+    let (action_rect, _) = child.allocate_exact_size(egui::vec2(cols.action, 22.0), Sense::hover());
+    let mut action_ui = child.new_child(
+        UiBuilder::new()
+            .max_rect(action_rect)
+            .layout(Layout::left_to_right(Align::Center)),
+    );
+
+    let delete_response = trash_icon_button(&mut action_ui, delete_available);
+
+    (response, delete_response)
 }
 
 fn number_cell(ui: &mut egui::Ui, width: f32, text: String) {
@@ -1921,6 +2696,15 @@ fn number_cell(ui: &mut egui::Ui, width: f32, text: String) {
     child.add(
         egui::Label::new(RichText::new(text).size(13.0).color(theme::text())).selectable(false),
     );
+}
+
+/// Formatiert z. B. "1 Datei" oder "1.234 Dateien".
+fn count_label(count: usize, singular: &str, plural: &str) -> String {
+    format!(
+        "{} {}",
+        format_count(count),
+        if count == 1 { singular } else { plural }
+    )
 }
 
 fn summary_item(ui: &mut egui::Ui, label: &str, value: &str) {
@@ -2276,4 +3060,91 @@ fn start_scan(
     });
 
     (receiver, cancel, progress)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn folder(path: &str, size: u64, file_count: usize, children: Vec<FolderNode>) -> FolderNode {
+        let path = PathBuf::from(path);
+
+        FolderNode {
+            name: path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            path,
+            size,
+            file_count,
+            children,
+            is_scanned: true,
+            has_access: true,
+            expanded: false,
+        }
+    }
+
+    #[test]
+    fn subtract_file_updates_ancestors() {
+        let mut folders = vec![folder(
+            r"C:\Games",
+            300,
+            3,
+            vec![folder(r"C:\Games\Sub", 200, 2, vec![])],
+        )];
+
+        subtract_file_from_tree(&mut folders, Path::new(r"C:\Games\Sub\a.bin"), 100);
+
+        assert_eq!(folders[0].size, 200);
+        assert_eq!(folders[0].file_count, 2);
+        assert_eq!(folders[0].children[0].size, 100);
+        assert_eq!(folders[0].children[0].file_count, 1);
+    }
+
+    #[test]
+    fn subtract_file_ignores_unknown_paths() {
+        let mut folders = vec![folder(r"C:\Games", 100, 1, vec![])];
+
+        subtract_file_from_tree(&mut folders, Path::new(r"C:\Other\a.bin"), 50);
+
+        assert_eq!(folders[0].size, 100);
+        assert_eq!(folders[0].file_count, 1);
+    }
+
+    #[test]
+    fn detail_columns_fit_narrow_windows() {
+        for width in [260.0_f32, 300.0, 400.0, 500.0, 900.0, 1240.0] {
+            let cols = detail_columns(width);
+            let total = cols.name
+                + cols.size
+                + cols.percent
+                + cols.elements
+                + cols.bar
+                + cols.action
+                + 40.0;
+
+            assert!(
+                total <= width - 8.0 + 0.01,
+                "Spalten ({total} px) passen nicht in {width} px"
+            );
+            assert!(cols.action >= 30.0, "Aktionsspalte fehlt bei {width} px");
+        }
+    }
+
+    #[test]
+    fn remove_node_updates_parent_totals() {
+        let mut folders = vec![folder(
+            r"C:\Games",
+            300,
+            3,
+            vec![folder(r"C:\Games\Sub", 200, 2, vec![])],
+        )];
+
+        let removed = remove_node(&mut folders, Path::new(r"C:\Games\Sub")).unwrap();
+
+        assert_eq!(removed.size, 200);
+        assert_eq!(folders[0].size, 100);
+        assert_eq!(folders[0].file_count, 1);
+        assert!(folders[0].children.is_empty());
+    }
 }

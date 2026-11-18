@@ -5,11 +5,13 @@
 DiskSize ist ein schlankes Desktop-Programm, das ein Laufwerk einliest und alle
 Ordner samt Unterordnern nach Größe sortiert anzeigt. So sehen Sie auf einen
 Blick, welche Ordner den meisten Platz belegen – und können die Übersicht als
-Excel-Datei exportieren.
+Excel-Datei exportieren. Für den ausgewählten Ordner listet DiskSize zusätzlich
+die direkt darin liegenden Dateien auf, die größten zuerst.
 
 - Läuft unter Windows, Linux und macOS
 - Keine Installation, keine Cloud, keine Telemetrie
-- Ändert keine Dateien – DiskSize liest nur
+- Verschiebt Ordner und Dateien nur nach Rückfrage in den Papierkorb – ohne
+  Papierkorb wird nichts gelöscht
 
 ## Download und Schnellstart
 
@@ -80,17 +82,35 @@ Der Kopf zeigt Name, Pfad und Gesamtgröße des ausgewählten Ordners sowie sein
 Anteil am gesamten Laufwerk. **Im Explorer öffnen** zeigt den Ordner im
 Dateimanager an (Windows: Explorer, macOS: Finder, Linux: Standard-Dateimanager).
 
-Die Tabelle darunter listet die Unterordner auf:
+**In den Papierkorb** verschiebt den ausgewählten Ordner in den Papierkorb des
+Systems. Vorher fragt DiskSize nach und zeigt Pfad und Größe des Ordners an.
+Die Schaltfläche ist erst nach Abschluss des Scans verfügbar; das
+Stammverzeichnis des Laufwerks selbst kann nicht gelöscht werden. Einzelne
+Ordner und Dateien lassen sich zusätzlich direkt in ihrer Tabellenzeile über
+das Papierkorb-Symbol verschieben – ebenfalls erst nach einer Rückfrage.
+
+Auf Laufwerken ohne Papierkorb (Netzlaufwerke, FAT/exFAT, RAM-Disks) ist die
+Schaltfläche deaktiviert: Dort würde Windows sofort endgültig löschen – DiskSize
+löscht dort deshalb gar nichts.
+
+Die Tabelle darunter listet den Inhalt des ausgewählten Ordners auf –
+Unterordner und die direkt darin liegenden Dateien, gemeinsam nach Größe
+sortiert:
 
 | Spalte | Bedeutung |
 | --- | --- |
-| **Name** | Name des Unterordners |
-| **Größe** | Gesamtgröße inklusive aller Unterordner |
+| **Name** | Name des Unterordners bzw. der Datei |
+| **Größe** | Gesamtgröße inklusive aller Unterordner (bei Dateien: Dateigröße) |
 | **Anteil** | Anteil am ausgewählten Ordner |
-| **Elemente** | Anzahl der direkten Unterordner |
+| **Elemente** | Anzahl der direkten Unterordner (bei Dateien „—“) |
 | **Größenverteilung** | Balken zur schnellen visuellen Einordnung |
+| **Aktion** | Papierkorb-Symbol zum Löschen der Zeile (nach Rückfrage) |
 
-Ein Klick auf eine Zeile öffnet den Ordner und zeigt wiederum dessen Inhalt.
+Ein Klick auf eine Ordnerzeile öffnet den Ordner und zeigt wiederum dessen
+Inhalt. Über das Papierkorb-Symbol in der Aktionsspalte lassen sich einzelne
+Ordner und Dateien nach einer Rückfrage in den Papierkorb verschieben. Die
+Schaltfläche **Neu einlesen** liest die Dateiliste erneut ein, etwa nachdem
+sich der Ordner außerhalb von DiskSize geändert hat.
 
 ## Excel-Export
 
@@ -132,14 +152,21 @@ Für normale Benutzerordner sind keine besonderen Rechte nötig.
 
 - **Es wird immer ein ganzes Laufwerk gescannt.** Ein einzelner Ordner kann
   derzeit nicht als Startpunkt gewählt werden.
+- **Löschen geht nur in den Papierkorb.** DiskSize verschiebt Ordner und Dateien
+  ausschließlich in den Papierkorb und nur nach einer Rückfrage. Der belegte
+  Speicher wird erst frei, wenn der Papierkorb geleert wird – die Anzeige „Frei“
+  bleibt deshalb direkt nach dem Verschieben unverändert. Auf Laufwerken ohne
+  Papierkorb (Netzlaufwerke, FAT/exFAT) wird nichts gelöscht. Ist der Papierkorb
+  in Windows abgeschaltet, löscht Windows beim Verschieben sofort endgültig.
 - **Verknüpfungen werden nicht verfolgt.** Symlinks und Junctions werden
   übersprungen, damit keine doppelten Größen entstehen und keine Endlosschleifen
   auftreten.
 - **Die Summen können leicht abweichen.** „Belegt“ und „Frei“ stammen vom
   Betriebssystem und enthalten auch Dateisystem-Overhead, reservierte Bereiche
   oder Dateien, auf die nicht zugegriffen werden kann.
-- **Dateien direkt im Stammverzeichnis** sind in der Gesamtgröße enthalten,
-  erscheinen aber nicht als eigene Zeile in der Ordnertabelle.
+- **Dateien direkt im Stammverzeichnis** sind in der Gesamtgröße enthalten und
+  erscheinen in der Detailansicht des Stammverzeichnisses. Der Excel-Export
+  enthält weiterhin nur Ordner.
 - **Einstellungen** (helles/dunkles Design) werden unter
   `%APPDATA%\DiskSize\settings.txt` (Windows) bzw.
   `~/.config/DiskSize/settings.txt` (Linux/macOS) gespeichert.
