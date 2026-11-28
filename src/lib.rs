@@ -277,17 +277,7 @@ pub fn format_size(bytes: u64) -> String {
 }
 
 pub fn format_count(value: usize) -> String {
-    let digits = value.to_string();
-    let mut formatted = String::with_capacity(digits.len() + digits.len() / 3);
-
-    for (index, character) in digits.chars().rev().enumerate() {
-        if index > 0 && index % 3 == 0 {
-            formatted.push('.');
-        }
-        formatted.push(character);
-    }
-
-    formatted.chars().rev().collect()
+    rust_core_filesystem::size_format::format_thousands(value as u64, '.')
 }
 
 pub fn count_folders(folders: &[FolderNode]) -> usize {
@@ -321,83 +311,25 @@ struct ExportFormats {
 }
 
 pub fn default_export_filename(root: &str) -> String {
-    let label: String = root
-        .chars()
-        .map(|character| {
-            if character.is_ascii_alphanumeric() {
-                character
-            } else {
-                '_'
-            }
-        })
-        .collect();
-
-    let label = label.trim_matches('_');
-    let label = if label.is_empty() { "Export" } else { label };
+    let label = rust_core_xlsx::sanitize_filename(root, "Export");
 
     format!("DiskSize_{label}.xlsx")
 }
 
-pub fn with_xlsx_extension(mut path: PathBuf) -> PathBuf {
-    let has_xlsx_extension = path
-        .extension()
-        .and_then(|extension| extension.to_str())
-        .map(|extension| extension.eq_ignore_ascii_case("xlsx"))
-        .unwrap_or(false);
-
-    if !has_xlsx_extension {
-        path.set_extension("xlsx");
-    }
-
-    path
+pub fn with_xlsx_extension(path: PathBuf) -> PathBuf {
+    rust_core_xlsx::with_xlsx_extension(path)
 }
 
 /// Macht aus einem Ordnernamen einen gültigen Excel-Blattnamen.
 ///
 /// Excel erlaubt maximal 31 Zeichen und keine der Zeichen `: \ / ? * [ ]`.
 pub fn sanitize_sheet_name(name: &str) -> String {
-    let mut cleaned: String = name
-        .chars()
-        .map(|character| match character {
-            ':' | '\\' | '/' | '?' | '*' | '[' | ']' => '_',
-            character if character.is_control() => '_',
-            character => character,
-        })
-        .collect();
-
-    cleaned = cleaned.trim().trim_matches('\'').trim().to_string();
-
-    if cleaned.is_empty() {
-        cleaned = "Ordner".to_string();
-    } else if cleaned.eq_ignore_ascii_case("history") {
-        // "History" ist in Excel reserviert.
-        cleaned.push('_');
-    }
-
-    cleaned.chars().take(31).collect()
+    rust_core_xlsx::sanitize_sheet_name(name)
 }
 
 /// Liefert einen eindeutigen Blattnamen und merkt ihn in `used` vor.
 pub fn unique_sheet_name(base: &str, used: &mut HashSet<String>) -> String {
-    let base = sanitize_sheet_name(base);
-    let mut counter = 1;
-
-    loop {
-        let candidate = if counter == 1 {
-            base.clone()
-        } else {
-            let suffix = format!(" ({counter})");
-            let max = 31usize.saturating_sub(suffix.chars().count());
-            let stem: String = base.chars().take(max).collect();
-            format!("{stem}{suffix}")
-        };
-
-        if used.insert(candidate.to_lowercase()) {
-            return candidate;
-        }
-
-        counter += 1;
-    }
+    rust_core_xlsx::unique_sheet_name(base, used)
 }
 
 /// Schreibt eine Arbeitsmappe mit einem Blatt pro Eintrag und liefert die

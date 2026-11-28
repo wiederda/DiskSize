@@ -1,8 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -227,19 +225,15 @@ fn install_style(ctx: &egui::Context, dark: bool) {
 }
 
 fn settings_path() -> Option<PathBuf> {
-    #[cfg(target_os = "windows")]
-    let base = std::env::var_os("APPDATA").map(PathBuf::from);
-
-    #[cfg(not(target_os = "windows"))]
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".config")));
-
-    base.map(|base| base.join("DiskSize").join("settings.txt"))
+    rust_core_platform::directories::config_dir("DiskSize")
+        .ok()
+        .map(|directory| PathBuf::from(directory).join("settings.txt"))
 }
 
 fn load_dark_mode() -> Option<bool> {
-    let content = fs::read_to_string(settings_path()?).ok()?;
+    let path = settings_path()?;
+    let content =
+        rust_core_filesystem::safe_ops::safe_read(path.to_string_lossy().as_ref()).ok()?;
 
     match content.trim() {
         "dark" => Some(true),
@@ -253,11 +247,8 @@ fn save_dark_mode(dark: bool) {
         return;
     };
 
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-
-    let _ = fs::write(path, if dark { "dark\n" } else { "light\n" });
+    let content = if dark { "dark\n" } else { "light\n" };
+    let _ = rust_core_filesystem::safe_ops::safe_write(path.to_string_lossy().as_ref(), content);
 }
 
 // ================== APP ==================
@@ -2719,23 +2710,9 @@ fn summary_item(ui: &mut egui::Ui, label: &str, value: &str) {
 
 // ================== OPEN IN EXPLORER ==================
 
-fn open_in_explorer(path: &Path) -> std::io::Result<()> {
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer").arg(path).spawn()?;
-    }
-
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open").arg(path).spawn()?;
-    }
-
-    #[cfg(all(unix, not(target_os = "macos")))]
-    {
-        Command::new("xdg-open").arg(path).spawn()?;
-    }
-
-    Ok(())
+fn open_in_explorer(path: &Path) -> Result<(), String> {
+    rust_core_platform::os_functions::open_directory(path.to_string_lossy().as_ref())
+        .map_err(|error| error.to_string())
 }
 
 // ================== DRIVE DETECTION ==================
