@@ -188,7 +188,7 @@ pub fn scan_directory_cancellable(
     progress.directories.fetch_add(1, Ordering::Relaxed);
 
     let entries = match fs::read_dir(path) {
-        Ok(entries) => entries.flatten().collect::<Vec<_>>(),
+        Ok(entries) => entries,
         Err(_) => {
             return FolderNode {
                 path: path.to_path_buf(),
@@ -203,48 +203,49 @@ pub fn scan_directory_cancellable(
         }
     };
 
-    let results: Vec<(u64, usize, Option<FolderNode>)> = entries
-        .into_par_iter()
-        .filter_map(|entry| {
-            if cancel.load(Ordering::Relaxed) {
-                return None;
-            }
-
-            let file_type = entry.file_type().ok()?;
-
-            if file_type.is_symlink() {
-                return None;
-            }
-
-            if file_type.is_file() {
-                progress.files.fetch_add(1, Ordering::Relaxed);
-
-                let size = entry.metadata().ok()?.len();
-
-                Some((size, 1, None))
-            } else if file_type.is_dir() {
-                let child = scan_directory_cancellable(&entry.path(), cancel, progress);
-
-                Some((child.size, child.file_count, Some(child)))
-            } else {
-                None
-            }
-        })
-        .collect();
-
     let mut total_size = 0u64;
     let mut file_count = 0usize;
+    let mut directories = Vec::new();
 
-    for (size, files, child) in results {
-        total_size = total_size.saturating_add(size);
-        file_count += files;
-
-        if let Some(child) = child {
-            children.push(child);
+    // Dateien direkt zusammenzählen. Nur Unterordner benötigen parallele Arbeit.
+    for entry in entries.flatten() {
+        if cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if file_type.is_file() {
+            if let Ok(metadata) = entry.metadata() {
+                total_size = total_size.saturating_add(metadata.len());
+                file_count += 1;
+            }
+        } else if file_type.is_dir() {
+            directories.push(entry.path());
         }
     }
 
-    children.sort_by_key(|child| std::cmp::Reverse(child.size));
+    progress.files.fetch_add(file_count, Ordering::Relaxed);
+
+    if directories.len() == 1 {
+        children.push(scan_directory_cancellable(
+            &directories[0],
+            cancel,
+            progress,
+        ));
+    } else {
+        children = directories
+            .par_iter()
+            .map(|directory| scan_directory_cancellable(directory, cancel, progress))
+            .collect();
+    }
+
+    for child in &children {
+        total_size = total_size.saturating_add(child.size);
+        file_count += child.file_count;
+    }
+
+    children.sort_unstable_by(|a, b| b.size.cmp(&a.size).then_with(|| a.path.cmp(&b.path)));
 
     FolderNode {
         path: path.to_path_buf(),
@@ -740,6 +741,41 @@ mod tests {
         assert_eq!(result.children[0].children[0].file_count, 1);
 
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn scan_counts_files_and_sorts_equal_size_folders() {
+        let root = unique_dir("disksize-rust-order-test");
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("large")).unwrap();
+        fs::write(root.join("root.txt"), b"123").unwrap();
+        fs::write(root.join("a").join("a.txt"), b"12").unwrap();
+        fs::write(root.join("b").join("b.txt"), b"12").unwrap();
+        fs::write(root.join("large").join("large.txt"), b"12345").unwrap();
+
+        let (node, stats) = scan_directory_with_stats(&root);
+        assert_eq!(node.size, 12);
+        assert_eq!(node.file_count, 4);
+        assert_eq!(stats.files, 4);
+        assert_eq!(stats.directories, 4);
+        let names: Vec<_> = node
+            .children
+            .iter()
+            .map(|child| child.name.as_str())
+            .collect();
+        assert_eq!(names, ["large", "a", "b"]);
+
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn missing_directory_is_reported_as_inaccessible() {
+        let root = unique_dir("disksize-rust-missing-test");
+        let node = scan_directory(&root.join("missing"));
+        assert!(node.is_scanned);
+        assert!(!node.has_access);
+        assert_eq!(node.size, 0);
     }
 
     #[test]

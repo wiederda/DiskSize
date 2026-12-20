@@ -1049,6 +1049,7 @@ impl ScanPage {
 
         for node in &mut self.top_folders {
             node.size = 0;
+            node.file_count = 0;
             node.children.clear();
             node.is_scanned = false;
             node.has_access = true;
@@ -1512,26 +1513,27 @@ impl ScanPage {
         let mut select: Option<PathBuf> = None;
         let mut toggle: Option<PathBuf> = None;
 
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.spacing_mut().item_spacing.y = 0.0;
+        ui.scope(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show_rows(ui, 27.0, rows.len(), |ui, range| {
+                    for row in &rows[range] {
+                        let selected = self.selected_path.as_deref() == Some(row.path.as_path());
+                        let (response, arrow_clicked) = tree_row(ui, row, selected);
 
-                for row in &rows {
-                    let selected = self.selected_path.as_deref() == Some(row.path.as_path());
-                    let (response, arrow_clicked) = tree_row(ui, row, selected);
+                        if arrow_clicked {
+                            toggle = Some(row.path.clone());
+                        } else if response.clicked() {
+                            select = Some(row.path.clone());
+                        }
 
-                    if arrow_clicked {
-                        toggle = Some(row.path.clone());
-                    } else if response.clicked() {
-                        select = Some(row.path.clone());
+                        if response.double_clicked() {
+                            toggle = Some(row.path.clone());
+                        }
                     }
-
-                    if response.double_clicked() {
-                        toggle = Some(row.path.clone());
-                    }
-                }
-            });
+                });
+        });
 
         if let Some(path) = toggle {
             self.toggle_folder(&path);
@@ -1845,12 +1847,13 @@ impl ScanPage {
 
                 entries.sort_by_key(|entry| std::cmp::Reverse(entry.size()));
 
-                egui::ScrollArea::vertical()
+                ui.scope(|ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| {
-                        ui.spacing_mut().item_spacing.y = 0.0;
-
-                        for (index, entry) in entries.iter().enumerate() {
+                    .show_rows(ui, 28.0, entries.len(), |ui, range| {
+                        for index in range {
+                            let entry = &entries[index];
                             let alternate = index % 2 == 1;
 
                             match entry {
@@ -1881,6 +1884,7 @@ impl ScanPage {
                             }
                         }
                     });
+                });
             });
 
         if open_explorer && let Err(error) = open_in_explorer(&explorer_target) {
@@ -3064,13 +3068,13 @@ mod tests {
     #[test]
     fn subtract_file_updates_ancestors() {
         let mut folders = vec![folder(
-            r"C:\Games",
+            r"Games",
             300,
             3,
-            vec![folder(r"C:\Games\Sub", 200, 2, vec![])],
+            vec![folder(r"Games/Sub", 200, 2, vec![])],
         )];
 
-        subtract_file_from_tree(&mut folders, Path::new(r"C:\Games\Sub\a.bin"), 100);
+        subtract_file_from_tree(&mut folders, Path::new(r"Games/Sub/a.bin"), 100);
 
         assert_eq!(folders[0].size, 200);
         assert_eq!(folders[0].file_count, 2);
@@ -3080,9 +3084,9 @@ mod tests {
 
     #[test]
     fn subtract_file_ignores_unknown_paths() {
-        let mut folders = vec![folder(r"C:\Games", 100, 1, vec![])];
+        let mut folders = vec![folder(r"Games", 100, 1, vec![])];
 
-        subtract_file_from_tree(&mut folders, Path::new(r"C:\Other\a.bin"), 50);
+        subtract_file_from_tree(&mut folders, Path::new(r"Other/a.bin"), 50);
 
         assert_eq!(folders[0].size, 100);
         assert_eq!(folders[0].file_count, 1);
@@ -3111,13 +3115,13 @@ mod tests {
     #[test]
     fn remove_node_updates_parent_totals() {
         let mut folders = vec![folder(
-            r"C:\Games",
+            r"Games",
             300,
             3,
-            vec![folder(r"C:\Games\Sub", 200, 2, vec![])],
+            vec![folder(r"Games/Sub", 200, 2, vec![])],
         )];
 
-        let removed = remove_node(&mut folders, Path::new(r"C:\Games\Sub")).unwrap();
+        let removed = remove_node(&mut folders, Path::new(r"Games/Sub")).unwrap();
 
         assert_eq!(removed.size, 200);
         assert_eq!(folders[0].size, 100);

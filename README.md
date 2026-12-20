@@ -13,6 +13,34 @@ die direkt darin liegenden Dateien auf, die größten zuerst.
 - Verschiebt Ordner und Dateien nur nach Rückfrage in den Papierkorb – ohne
   Papierkorb wird nichts gelöscht
 
+## Entwicklung
+
+DiskSize verwendet die lokalen Crates aus `rust-core`. Beide Repositories
+müssen nebeneinander liegen:
+
+```text
+GitHub/
+  DiskSize/
+  rust-core/
+```
+
+Im Verzeichnis `DiskSize` lassen sich die Tests mit `cargo test --all-targets`
+und die Anwendung mit `cargo run --bin DiskSize` starten. Die lokalen
+Pfadabhängigkeiten übernehmen auch nicht eingecheckte Änderungen an rust-core.
+
+### Bewertung von GPUI
+
+Die Oberfläche verwendet derzeit egui/eframe. [GPUI](https://gpui.rs/docs/)
+bietet GPU-beschleunigte Oberflächen und unterstützt die Desktop-Plattformen.
+Für einen Wechsel müssten Fenster, Layout, Zeichnung, Eingaben, Dialoge und
+Ereignisverarbeitung der Scan-Ansicht neu umgesetzt und geprüft werden.
+Der Scanner und der Excel-Export sind bereits unabhängig von der Oberfläche.
+
+Die aktuelle Optimierung begrenzt das Zeichnen der Tabellen auf sichtbare
+Zeilen. Ein Wechsel zu GPUI ist noch nicht umgesetzt. Vor einer Entscheidung
+sollten beide Oberflächen mit demselben großen Verzeichnis auf Startzeit,
+Scrollen, Speicherverbrauch und Bedienbarkeit verglichen werden.
+
 ## Download und Schnellstart
 
 Die aktuellen Builds stehen auf der
