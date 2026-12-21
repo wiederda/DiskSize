@@ -2715,6 +2715,7 @@ dependencies = [
 [[package]]
 name = "rust-core-error"
 version = "0.1.2"
+source = "git+https://github.com/wiederda/rust-core.git#6746ef6e46d04e98b07a9fecab4643702f73b723"
 dependencies = [
  "thiserror 2.0.21",
 ]
@@ -2722,6 +2723,7 @@ dependencies = [
 [[package]]
 name = "rust-core-filesystem"
 version = "0.1.2"
+source = "git+https://github.com/wiederda/rust-core.git#6746ef6e46d04e98b07a9fecab4643702f73b723"
 dependencies = [
  "rust-core-error",
  "tempfile",
@@ -2731,6 +2733,7 @@ dependencies = [
 [[package]]
 name = "rust-core-platform"
 version = "0.1.2"
+source = "git+https://github.com/wiederda/rust-core.git#6746ef6e46d04e98b07a9fecab4643702f73b723"
 dependencies = [
  "dirs",
  "rust-core-error",
@@ -2741,6 +2744,7 @@ dependencies = [
 [[package]]
 name = "rust-core-xlsx"
 version = "0.1.2"
+source = "git+https://github.com/wiederda/rust-core.git#6746ef6e46d04e98b07a9fecab4643702f73b723"
 
 [[package]]
 name = "rust_xlsxwriter"

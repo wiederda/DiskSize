@@ -37,9 +37,9 @@ rayon = "1.11"
 rust_xlsxwriter = "0.102"
 rfd = "0.18"
 
-rust-core-filesystem = { path = "../rust-core/crates/filesystem" }
-rust-core-platform = { path = "../rust-core/crates/platform" }
-rust-core-xlsx = { path = "../rust-core/crates/xlsx" }
+rust-core-filesystem = { git = "https://github.com/wiederda/rust-core.git" }
+rust-core-platform = { git = "https://github.com/wiederda/rust-core.git" }
+rust-core-xlsx = { git = "https://github.com/wiederda/rust-core.git" }
 
 [profile.release]
 opt-level = 3
